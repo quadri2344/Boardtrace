@@ -1,7 +1,2 @@
-# BoardTrace
-Offline Android motherboard repair notebook and reference guides.
-
-## Build
-Open in Android Studio with JDK 17 and Android SDK 35, or run the Build BoardTrace APK workflow in GitHub Actions. Download the BoardTrace-debug-APK artifact from a successful run.
-
-The app stores notes locally and can share repair reports as text. Reference content is introductory and should be checked against manufacturer documentation.
+# BoardTrace 1.2 Guided
+Offline guided checklists, case records, measurement range comparison and text reports. Limits must be supplied from board documentation. Build with JDK 17, Android SDK 35 and Gradle 8.9.

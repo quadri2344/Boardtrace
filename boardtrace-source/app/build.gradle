@@ -3,10 +3,10 @@ android {
     namespace 'com.boardtrace.app'
     compileSdk 35
     defaultConfig {
-        applicationId 'com.boardtrace.app'
+        applicationId 'com.boardtrace.guided'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '1.1-rebuilt'
+        versionCode 2
+        versionName '1.2-guided'
     }
 }
