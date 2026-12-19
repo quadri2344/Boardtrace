@@ -18,6 +18,7 @@ import android.widget.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -40,10 +41,14 @@ public class MainActivity extends Activity {
     LinearLayout root, content;
     ScrollView scroll;
     String screen="bench", key="", pendingImage="", lastError="", draft="";
+    String searchQuery="";
+    int searchCase=-1;
     boolean web=true, busy=false;
     int selected=-1, aiCase=-1;
     BenchStore store;
     final ExecutorService executor=Executors.newSingleThreadExecutor();
+    final ExecutorService mediaExecutor=Executors.newSingleThreadExecutor();
+    int mediaCaseIndex=-1;
     static class Message {
         String role,text;
         String image="";
@@ -79,6 +84,7 @@ public class MainActivity extends Activity {
         LinearLayout nav=new LinearLayout(this); nav.setPadding(0,dp(10),0,0); header.addView(nav);
         navItem(nav,"Bench",name.equals("bench")||name.equals("detail")||name.equals("new"),this::bench);
         navItem(nav,"Cases",name.equals("cases"),this::cases);
+        navItem(nav,"Search",name.equals("search"),this::search);
         navItem(nav,"AI chat",name.equals("ai"),this::ai);
         navItem(nav,"Settings",name.equals("settings"),this::settings);
         scroll=new ScrollView(this); scroll.setFillViewport(false);
@@ -123,6 +129,10 @@ public class MainActivity extends Activity {
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     void bench() {
         start("bench"); heading("Bench dashboard","Track a repair, record measurements and consult the online assistant.");
+        LinearLayout free=card();free.setBackground(box(PALE,14,LINE));
+        line(free,"Free repair search",19,INK,true);
+        line(free,"Find similar repairs and service documentation on Google. No API key required.",14,MUTED,false);
+        btn(free,"Search repair guides",this::search,true);
         LinearLayout ai=card(); ai.setBackground(box(PALE,14,LINE));
         line(ai,"Online AI assistant",19,INK,true);
         line(ai,key.isEmpty()?"Set an OpenAI API key to connect.":"API key loaded for this session.",14,MUTED,false);
@@ -141,7 +151,10 @@ public class MainActivity extends Activity {
     void newCase(int topic) {
         start("new"); heading("New repair case",TOPICS[topic]);
         LinearLayout c=card(); EditText board=input(c,"Board model / ID","",false);
+        EditText issue=input(c,"Board issue","",true);
         EditText symptom=input(c,"Reported symptoms","",true);
+        EditText diagnosis=input(c,"User diagnosis","",true);
+        EditText findings=input(c,"Findings","",true);
         TextView choice=txt("Guide · "+TOPICS[topic],15,MUTED,true); c.addView(choice);
         final int[] chosen={topic};
         choice.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Choose guide").setItems(TOPICS,(d,n)->{chosen[0]=n;choice.setText("Guide · "+TOPICS[n]);}).show());
@@ -149,7 +162,10 @@ public class MainActivity extends Activity {
             String id=board.getText().toString().trim();
             if(id.isEmpty()){board.setError("Enter a board ID");return;}
             JSONObject o=new JSONObject(); BenchStore.set(o,"board",id);
+            BenchStore.set(o,"issue",issue.getText().toString());
             BenchStore.set(o,"symptom",symptom.getText().toString()); BenchStore.set(o,"topic",chosen[0]);
+            BenchStore.set(o,"diagnosis",diagnosis.getText().toString());
+            BenchStore.set(o,"findings",findings.getText().toString());
             BenchStore.set(o,"created",System.currentTimeMillis()); store.save(-1,o);
             selected=store.all().length()-1; detail();
         },true);
@@ -162,6 +178,7 @@ public class MainActivity extends Activity {
         for(int i=store.all().length()-1;i>=0;i--){
             JSONObject o=store.get(i); if(o==null)continue;
             final int n=i; LinearLayout c=card(); line(c,o.optString("board","Board"),18,INK,true);
+            line(c,o.optString("issue",""),14,INK,false);
             line(c,o.optString("symptom",""),14,MUTED,false);
             btn(c,"Open case",()->{selected=n;detail();},false);
         }
@@ -171,6 +188,16 @@ public class MainActivity extends Activity {
         JSONObject o=store.get(selected); if(o==null){cases();return;}
         int topic=Math.max(0,Math.min(TOPICS.length-1,o.optInt("topic",5)));
         start("detail"); heading(o.optString("board","Board"),TOPICS[topic]+" · "+o.optString("symptom",""));
+        LinearLayout summary=card();line(summary,"Case details",18,INK,true);
+        line(summary,"Board issue · "+o.optString("issue",""),15,INK,false);
+        line(summary,"Symptoms · "+o.optString("symptom",""),15,INK,false);
+        line(summary,"User diagnosis · "+o.optString("diagnosis",""),15,INK,false);
+        line(summary,"Findings · "+o.optString("findings",""),15,INK,false);
+        btn(summary,"Edit case details",()->editCase(o),false);
+        btn(summary,"Find repair guides on Google",()->{
+            searchCase=selected;searchQuery=repairQuery(o,"Common faults and repair findings");search();
+        },true);
+        mediaCard(o);
         LinearLayout c=card(); line(c,"Guided checks",18,INK,true);
         JSONArray states=BenchStore.list(o,"checks");
         for(int i=0;i<CHECKS[topic].length;i++){
@@ -202,13 +229,14 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Save",(d,w)->{BenchStore.set(o,"notes",e.getText().toString());persist();detail();})
                 .setNegativeButton("Cancel",null).show();
         },false);
-        btn(notes,"Edit case details",()->editCase(o),false);
         btn(notes,"Ask AI about this case",()->{if(busy){toast("Wait for the current AI request");return;}if(aiCase!=selected){chat.clear();lastError="";}aiCase=selected;ai();},true);
         btn(notes,"Share report",()->share(o),false);
         btn(notes,"Delete case",()->new AlertDialog.Builder(this).setTitle("Delete this case?")
             .setMessage("This removes the case and its measurements from this device.")
             .setPositiveButton("Delete",(d,w)->{
-                store.remove(selected);selected=-1;aiCase=-1;chat.clear();cases();
+                if(busy){toast("Wait for the current AI request");return;}
+                CaseMedia.deleteAll(this,BenchStore.list(o,"media"));
+                store.remove(selected);selected=-1;aiCase=-1;searchCase=-1;searchQuery="";chat.clear();cases();
             }).setNegativeButton("Cancel",null).show(),false);
         btn(content,"Back to cases",this::cases,false);
     }
@@ -216,15 +244,112 @@ public class MainActivity extends Activity {
         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(16),0,dp(16),0);
         EditText board=input(form,"Board ID",o.optString("board"),false);
+        EditText issue=input(form,"Board issue",o.optString("issue"),true);
         EditText symptom=input(form,"Symptoms",o.optString("symptom"),true);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Edit case").setView(form)
-            .setPositiveButton("Save",null).setNegativeButton("Cancel",null).create();
-        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+        EditText diagnosis=input(form,"User diagnosis",o.optString("diagnosis"),true);
+        EditText findings=input(form,"Findings",o.optString("findings"),true);
+        ScrollView formScroll=new ScrollView(this);formScroll.addView(form);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Edit case").setView(formScroll)
+            .setPositiveButton("Save",null).setNeutralButton("Save & attach",null)
+            .setNegativeButton("Cancel",null).create();
+        Runnable save=()->{
             String id=board.getText().toString().trim();
             if(id.isEmpty()){board.setError("Enter a board ID");return;}
             BenchStore.set(o,"board",id);BenchStore.set(o,"symptom",symptom.getText().toString());
+            BenchStore.set(o,"issue",issue.getText().toString());
+            BenchStore.set(o,"diagnosis",diagnosis.getText().toString());
+            BenchStore.set(o,"findings",findings.getText().toString());
             persist();dialog.dismiss();detail();
-        }));dialog.show();
+        };
+        dialog.setOnShowListener(d->{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->save.run());
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+                if(board.getText().toString().trim().isEmpty()){board.setError("Enter a board ID");return;}
+                save.run();attachMedia();
+            });
+        });dialog.show();
+    }
+    void mediaCard(JSONObject o) {
+        LinearLayout c=card();line(c,"Photos & videos",18,INK,true);
+        JSONArray media=BenchStore.list(o,"media");
+        if(media.length()==0)line(c,"No attachments yet.",14,MUTED,false);
+        for(int i=0;i<media.length();i++) {
+            final int n=i;JSONObject m=media.optJSONObject(i);if(m==null)continue;
+            btn(c,m.optString("name","Attachment"),()->mediaOptions(o,n,m),false);
+        }
+        btn(c,"Attach photo / video",this::attachMedia,true);
+    }
+    void attachMedia() {
+        if(store.get(selected)==null)return;
+        mediaCaseIndex=selected;
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","video/*"});
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+        try{startActivityForResult(i,43);}catch(Exception e){toast("No file picker available");}
+    }
+    void mediaOptions(JSONObject o,int index,JSONObject m) {
+        new AlertDialog.Builder(this).setTitle(m.optString("name","Attachment"))
+            .setItems(new String[]{"View","Remove"},(d,n)->{
+                if(n==0){viewMedia(m);return;}
+                new AlertDialog.Builder(this).setTitle("Remove attachment?")
+                    .setPositiveButton("Remove",(a,w)->{
+                        CaseMedia.delete(this,m);BenchStore.list(o,"media").remove(index);persist();detail();
+                    }).setNegativeButton("Cancel",null).show();
+            }).setNegativeButton("Cancel",null).show();
+    }
+    void viewMedia(JSONObject m) {
+        File f=CaseMedia.file(this,m);
+        if(f==null||!f.exists()){toast("Attachment not found");return;}
+        start("media");heading(m.optString("name","Attachment"),"Case attachment");
+        if(m.optString("mime").startsWith("video/")) {
+            VideoView video=new VideoView(this);
+            content.addView(video,new LinearLayout.LayoutParams(-1,dp(280)));
+            MediaController controller=new MediaController(this);controller.setAnchorView(video);
+            video.setMediaController(controller);video.setVideoPath(f.getAbsolutePath());
+            btn(content,"Play video",video::start,true);
+        } else {
+            Bitmap bitmap=CaseMedia.image(f);
+            if(bitmap==null){line(content,"This image format could not be previewed.",15,MUTED,false);}
+            else {
+                ImageView view=new ImageView(this);view.setAdjustViewBounds(true);
+                view.setImageBitmap(bitmap);content.addView(view);
+                btn(content,"Ask AI about this photo",()->{
+                    if(busy){toast("Wait for the current AI request");return;}
+                    if(aiCase!=selected){chat.clear();lastError="";}aiCase=selected;
+                    ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+                    bitmap.compress(Bitmap.CompressFormat.JPEG,80,bytes);
+                    pendingImage="data:image/jpeg;base64,"+android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP);
+                    ai();
+                },true);
+            }
+        }
+        btn(content,"Back to case",this::detail,false);
+    }
+    void receiveMedia(Intent data) {
+        final int index=mediaCaseIndex;mediaCaseIndex=-1;
+        final JSONObject record=store.get(index);if(record==null)return;
+        ArrayList<Uri> uris=new ArrayList<>();
+        if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++){
+            Uri u=data.getClipData().getItemAt(i).getUri();if(u!=null)uris.add(u);
+        }
+        else if(data.getData()!=null)uris.add(data.getData());
+        if(uris.isEmpty())return;
+        toast("Copying attachments…");
+        mediaExecutor.execute(()->{
+            ArrayList<JSONObject> copied=new ArrayList<>();int failures=0;
+            for(Uri u:uris)try{copied.add(CaseMedia.copy(getApplicationContext(),u));}catch(Exception e){failures++;}
+            final int failed=failures;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed()||store.get(index)!=record){
+                    for(JSONObject m:copied)CaseMedia.delete(this,m);return;
+                }
+                JSONArray a=BenchStore.list(record,"media");for(JSONObject m:copied)a.put(m);
+                store.save(index,record);
+                toast(failed==0?"Attachments saved":"Some attachments could not be copied");
+                if(screen.equals("detail")&&selected==index)detail();
+            });
+        });
     }
     void measurement() {
         JSONObject o=store.get(selected); if(o==null)return;
@@ -254,6 +379,9 @@ public class MainActivity extends Activity {
     }
     void share(JSONObject o) {
         StringBuilder s=new StringBuilder("BoardTrace report\nBoard: "+o.optString("board")+"\nSymptoms: "+o.optString("symptom")+"\n");
+        s.append("Board issue: ").append(o.optString("issue")).append("\n");
+        s.append("User diagnosis: ").append(o.optString("diagnosis")).append("\n");
+        s.append("Findings: ").append(o.optString("findings")).append("\n");
         JSONArray a=BenchStore.list(o,"measurements");
         int topic=o.optInt("topic",5);
         if(topic>=0 && topic<CHECKS.length) {
@@ -289,6 +417,55 @@ public class MainActivity extends Activity {
     void openUrl(String url) {
         if(!(url.startsWith("https://")||url.startsWith("http://")))return;
         try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception e){toast("No browser available");}
+    }
+    String repairQuery(JSONObject o,String topic) {
+        if(o==null)return "";
+        String query=(o.optString("board","")+" "+o.optString("issue","")+" "+
+            o.optString("symptom","")+" "+topic).trim().replaceAll("\\s+"," ");
+        return query.length()>350?query.substring(0,350):query;
+    }
+    void search() {
+        start("search");heading("Free repair search","Search Google for board-specific repair information. No AI key is needed.");
+        LinearLayout c=card();line(c,"Search terms",18,INK,true);
+        if(searchCase>=0 && store.get(searchCase)!=null)
+            line(c,"Case · "+store.get(searchCase).optString("board"),14,TEAL,true);
+        btn(c,"Choose saved case",()->{
+            JSONArray a=store.all();
+            if(a.length()==0){toast("Create a case first");return;}
+            String[] names=new String[a.length()];
+            for(int i=0;i<a.length();i++)names[i]=store.get(i)==null?"Case":store.get(i).optString("board","Case");
+            new AlertDialog.Builder(this).setTitle("Use a repair case").setItems(names,(d,n)->{
+                searchCase=n;searchQuery=repairQuery(store.get(n),"Common faults and repair findings");search();
+            }).setNegativeButton("Cancel",null).show();
+        },false);
+        EditText query=input(c,"Board model, issue or symptom",searchQuery,true);
+        query.setMinLines(2);
+        query.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int st,int count,int after){}
+            public void onTextChanged(CharSequence s,int st,int before,int count){searchQuery=s.toString();}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        line(c,"Review the terms before opening Google. Only the search text is sent.",13,MUTED,false);
+        btn(c,"Search Google",()->{
+            String q=query.getText().toString().trim();
+            if(q.isEmpty()){query.setError("Enter search terms");return;}
+            Uri url=new Uri.Builder().scheme("https").authority("www.google.com")
+                .path("/search").appendQueryParameter("q",q).build();
+            openUrl(url.toString());
+        },true);
+        LinearLayout suggestions=card();line(suggestions,"Suggested searches",18,INK,true);
+        String[] topics={"Common faults and repair findings","Similar motherboard repairs",
+            "Service manual schematic","Component datasheet reference"};
+        for(String topic:topics)btn(suggestions,topic,()->{
+            JSONObject o=store.get(searchCase);
+            if(o!=null)searchQuery=repairQuery(o,topic);
+            else {
+                String base=query.getText().toString().trim();
+                searchQuery=base.isEmpty()?topic:base+" "+topic;
+            }
+            search();
+        },false);
+        btn(suggestions,"Clear search",()->{searchCase=-1;searchQuery="";search();},false);
     }
     void ai() {
         start("ai"); heading("AI bench assistant","Online answers may be wrong. Verify board-specific details against documentation.");
@@ -392,6 +569,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if(request==43){if(result==RESULT_OK&&data!=null)receiveMedia(data);else mediaCaseIndex=-1;return;}
         if(request!=42||result!=RESULT_OK||data==null||data.getData()==null)return;
         try {
             Uri uri=data.getData();BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
@@ -407,9 +585,10 @@ public class MainActivity extends Activity {
         }catch(Exception e){toast("Could not read that image");}
     }
     @Override public void onBackPressed() {
-        if(screen.equals("detail"))cases();
+        if(screen.equals("media"))detail();
+        else if(screen.equals("detail"))cases();
         else if(!screen.equals("bench"))bench();
         else super.onBackPressed();
     }
-    @Override protected void onDestroy(){executor.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){executor.shutdownNow();mediaExecutor.shutdownNow();super.onDestroy();}
 }
